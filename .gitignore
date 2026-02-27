@@ -1,0 +1,15 @@
+.vscode
+backend/.vscode/
+backend/.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+backend/.env
+
+
+
+frontend/node_modules/
+frontend/dist/
+
+
