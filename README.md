@@ -54,13 +54,13 @@ cd dexa
 ```bash
 # Install Ollama first from https://ollama.ai
 ollama pull llama3
-ollama serve   # Start Ollama server (runs on port 11434)
+ollama serve   # runs on port 11434
 ```
 
 ### 3. Start MongoDB
 
 ```bash
-# macOS (Homebrew)
+# macOS 
 brew services start mongodb-community
 
 # Ubuntu
@@ -80,7 +80,8 @@ cp .env.example .env
 
 # Create virtual environment
 python -m venv venv
-source venv/bin/activate   # Windows: venv\Scripts\activate
+# Ubuntu source venv/bin/activate   
+venv\Scripts\activate
 
 # Install dependencies
 pip install -r requirements.txt

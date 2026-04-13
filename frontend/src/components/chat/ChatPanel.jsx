@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { Send, Zap, Bot, User } from 'lucide-react'
+import { Send, Zap, Bot, User, Mic, MicOff, Volume2 } from 'lucide-react'
 import { chatAPI } from '../../lib/api'
 import { useStore } from '../../lib/store'
 import toast from 'react-hot-toast'
@@ -16,6 +16,19 @@ const SUGGESTIONS = [
 
 function Message({ msg }) {
   const isUser = msg.role === 'user'
+  const [speaking, setSpeaking] = useState(false)
+
+  const speak = async () => {
+    if (speaking) return
+    setSpeaking(true)
+    try {
+      const res = await chatAPI.tts(msg.content)
+      const url = URL.createObjectURL(res.data)
+      const audio = new Audio(url)
+      audio.onended = () => { setSpeaking(false); URL.revokeObjectURL(url) }
+      audio.play()
+    } catch { setSpeaking(false) }
+  }
   return (
     <motion.div
       initial={{ opacity: 0, y: 8, scale: 0.98 }}
@@ -77,9 +90,20 @@ function Message({ msg }) {
           </div>
         )}
 
-        <p className="text-[10px] text-white/20 px-1">
-          {new Date(msg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-        </p>
+        <div className="flex items-center gap-2">
+          <p className="text-[10px] text-white/20 px-1">
+            {new Date(msg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+          </p>
+          {!isUser && (
+            <button
+              onClick={speak}
+              disabled={speaking}
+              className="text-white/20 hover:text-glow-cyan transition-colors disabled:opacity-30"
+            >
+              <Volume2 className={`w-3 h-3 ${speaking ? 'text-glow-cyan animate-pulse' : ''}`} />
+            </button>
+          )}
+        </div>
       </div>
     </motion.div>
   )
@@ -118,13 +142,50 @@ export default function ChatPanel() {
   ])
   const [input, setInput] = useState('')
   const [loading, setLoading] = useState(false)
+  const [recording, setRecording] = useState(false)
   const bottomRef = useRef(null)
   const inputRef = useRef(null)
+  const mediaRecorderRef = useRef(null)
+  const chunksRef = useRef([])
   const { setTasks, addTask, setPersona } = useStore()
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages, loading])
+
+  const handleVoice = async () => {
+    if (recording) {
+      mediaRecorderRef.current?.stop()
+      setRecording(false)
+      return
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const mr = new MediaRecorder(stream)
+      chunksRef.current = []
+      mr.ondataavailable = e => chunksRef.current.push(e.data)
+      mr.onstop = async () => {
+        stream.getTracks().forEach(t => t.stop())
+        const blob = new Blob(chunksRef.current, { type: 'audio/wav' })
+        setLoading(true)
+        try {
+          const res = await chatAPI.sendVoice(blob)
+          const { reply, action_taken, data } = res.data
+          if (action_taken === 'task_created' && data) addTask(data)
+          if (action_taken === 'energy_updated' && data) setPersona(prev => ({ ...prev, ...data }))
+          if (action_taken === 'tasks_fetched' && Array.isArray(data)) setTasks(data)
+          setMessages(prev => [...prev, {
+            id: Date.now().toString(), role: 'assistant', content: reply,
+            action_taken, data, timestamp: new Date().toISOString()
+          }])
+        } catch { toast.error('Voice message failed') }
+        finally { setLoading(false) }
+      }
+      mr.start()
+      mediaRecorderRef.current = mr
+      setRecording(true)
+    } catch { toast.error('Microphone access denied') }
+  }
 
   const send = async (text) => {
     const msg = text || input.trim()
@@ -222,6 +283,17 @@ export default function ChatPanel() {
             className="flex-1 bg-transparent text-sm text-white placeholder-white/20 resize-none outline-none px-2 py-1.5 font-body leading-relaxed"
             style={{ maxHeight: '120px' }}
           />
+          <button
+            onClick={handleVoice}
+            disabled={loading && !recording}
+            className={`w-9 h-9 rounded-xl flex items-center justify-center transition-all flex-shrink-0 disabled:opacity-30 disabled:cursor-not-allowed ${
+              recording
+                ? 'bg-red-500 text-white animate-pulse'
+                : 'bg-white/5 border border-white/10 text-white/40 hover:text-white hover:border-glow-cyan/30'
+            }`}
+          >
+            {recording ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+          </button>
           <button
             onClick={() => send()}
             disabled={!input.trim() || loading}

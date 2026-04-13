@@ -2,11 +2,12 @@ from fastapi import APIRouter, Depends, HTTPException
 from datetime import datetime
 from bson import ObjectId
 from typing import List, Optional
-from app.schemas.schemas import TaskCreate, TaskUpdate, TaskOut
+from app.schemas.schemas import TaskCreate, TaskUpdate, TaskOut, PlanPreview
 from app.core.security import get_current_user
 from app.db.database import get_database
 from app.services.llm_service import score_task
 from app.services.activity_service import log_event
+from app.services.plan_service import create_plan_preview
 
 router = APIRouter(prefix="/tasks", tags=["tasks"])
 
@@ -32,12 +33,57 @@ async def list_tasks(
     return [fmt(t) for t in tasks]
 
 
-@router.post("")
-async def create_task(
+@router.post("/preview", response_model=PlanPreview)
+async def preview_task_as_plan(
     body: TaskCreate,
     current_user=Depends(get_current_user),
     db=Depends(get_database)
 ):
+    """
+    NEW PRIMARY ENDPOINT for task creation.
+
+    Instead of immediately creating a pending task, this runs:
+      GoalParser(title+description) → TaskGenerator → PlanPreview
+
+    The frontend then shows the plan to the user for confirmation.
+    Confirmation is handled by POST /api/plans/confirm/{plan_id}
+
+    Use ?existing_goal_id=<id> to attach tasks to an existing goal
+    without re-running GoalParser.
+    """
+    user_id = str(current_user["_id"])
+    goal_input = body.title
+    if body.description:
+        goal_input = f"{body.title}: {body.description}"
+
+    try:
+        preview = await create_plan_preview(
+            db=db,
+            user_id=user_id,
+            raw_input=goal_input,
+            existing_goal_id=body.goal_id,
+        )
+        return preview
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Plan preview failed: {str(e)}")
+
+
+@router.post("")
+async def create_task_direct(
+    body: TaskCreate,
+    current_user=Depends(get_current_user),
+    db=Depends(get_database)
+):
+    """
+    DIRECT task creation — bypasses the plan preview flow.
+    Use this only for programmatic/internal task creation
+    (e.g. after plan confirmation, quick-add with known fields).
+
+    For user-facing task creation from chat or the UI,
+    use POST /tasks/preview → POST /plans/confirm/{id} instead.
+    """
     user_id = str(current_user["_id"])
     scored = await score_task(body.title, body.description or "")
     

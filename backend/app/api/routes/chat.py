@@ -1,14 +1,38 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
+from fastapi.responses import StreamingResponse
 from datetime import datetime
 from bson import ObjectId
+import tempfile, os, io
 from app.schemas.schemas import ChatMessage, ChatResponse
 from app.core.security import get_current_user
 from app.db.database import get_database
 from app.services.llm_service import parse_intent, score_task
 from app.services.activity_service import log_event
 from app.services.scheduler_service import generate_daily_schedule
+from app.services.plan_service import create_plan_preview
+from app.core.config import settings
 
 router = APIRouter(prefix="/chat", tags=["chat"])
+
+
+@router.post("/tts")
+async def chat_tts(
+    body: ChatMessage,
+    current_user=Depends(get_current_user)
+):
+    if not settings.OPENAI_API_KEY:
+        raise HTTPException(status_code=503, detail="OPENAI_API_KEY not configured")
+
+
+async def chat_voice(
+    file: UploadFile = File(...),
+    current_user=Depends(get_current_user),
+    db=Depends(get_database)
+):
+    
+    if not settings.OPENAI_API_KEY:
+        raise HTTPException(status_code=503, detail="OPENAI_API_KEY not configured")
+
 
 
 def fmt_id(doc):
@@ -43,61 +67,93 @@ async def chat(
     # ── Handle each intent ──────────────────────────────────────────────────
 
     if intent == "create_task":
-        title = entities.get("title") or body.message
-        scored = await score_task(title, entities.get("description", ""))
-        
-        now = datetime.utcnow()
-        task_doc = {
-            "user_id": user_id,
-            "goal_id": entities.get("goal_id"),
-            "title": title,
-            "description": entities.get("description"),
-            "status": "pending",
-            "task_type": entities.get("task_type") or scored.get("task_type", "deep_work"),
-            "difficulty": scored.get("difficulty", 5),
-            "estimated_minutes": entities.get("estimated_minutes") or scored.get("estimated_minutes"),
-            "deadline": None,
-            "subtasks": [],
-            "scheduled_date": None,
-            "completed_at": None,
-            "tags": entities.get("tags", []),
-            "created_at": now,
-            "updated_at": now
-        }
-        result = await db.tasks.insert_one(task_doc)
-        task_doc["_id"] = result.inserted_id
-        
-        await log_event(db, user_id, "task_created", "task", str(result.inserted_id),
-                        {"task_title": title, "difficulty": task_doc["difficulty"], "task_type": task_doc["task_type"]})
-        
-        action_taken = "task_created"
-        data = fmt_id(task_doc)
-        reply = f"✅ Task added: **{title}** (Type: {task_doc['task_type']}, Difficulty: {task_doc['difficulty']}/10)"
+        # ── NEW FLOW: single task → treated as a mini-goal via plan preview ──
+        # We wrap the task as a goal input so the TaskGenerator can propose it
+        # (with subtasks, correct scoring, etc.) and the user can confirm.
+        task_title = entities.get("title") or body.message
+        goal_input = task_title  # GoalParser will handle structuring it
+
+        try:
+            preview = await create_plan_preview(
+                db=db,
+                user_id=user_id,
+                raw_input=goal_input,
+            )
+            action_taken = "plan_preview_ready"
+            data = {
+                "plan_id": preview.plan_id,
+                "goal_id": preview.goal_id,
+                "goal_title": preview.goal_title,
+                "proposed_tasks": [t.model_dump() for t in preview.proposed_tasks],
+                "total_estimated_minutes": preview.total_estimated_minutes,
+                "total_difficulty_score": preview.total_difficulty_score,
+                "summary": preview.summary,
+            }
+            task_count = len(preview.proposed_tasks)
+            reply = (
+                f"🗂️ I've planned **{task_count} task{'s' if task_count != 1 else ''}** "
+                f"for **{preview.goal_title}**.\n\n"
+                f"{preview.summary}\n\n"
+                f"Reply **approve**, **edit**, or **reject** — or use the plan panel to review."
+            )
+        except Exception as e:
+            # Graceful fallback: create single task directly if plan service fails
+            scored = await score_task(task_title, entities.get("description", ""))
+            now = datetime.utcnow()
+            task_doc = {
+                "user_id": user_id,
+                "goal_id": None,
+                "title": task_title,
+                "description": entities.get("description"),
+                "status": "pending",
+                "task_type": entities.get("task_type") or scored.get("task_type", "deep_work"),
+                "difficulty": scored.get("difficulty", 5),
+                "estimated_minutes": entities.get("estimated_minutes") or scored.get("estimated_minutes"),
+                "deadline": None,
+                "subtasks": [],
+                "scheduled_date": None,
+                "completed_at": None,
+                "tags": entities.get("tags", []),
+                "created_at": now,
+                "updated_at": now
+            }
+            result = await db.tasks.insert_one(task_doc)
+            task_doc["_id"] = result.inserted_id
+            await log_event(db, user_id, "task_created", "task", str(result.inserted_id),
+                            {"task_title": task_title, "difficulty": task_doc["difficulty"]})
+            action_taken = "task_created"
+            data = fmt_id(task_doc)
+            reply = f"✅ Task added: **{task_title}** (fallback — plan service unavailable)"
 
     elif intent == "create_goal":
-        title = entities.get("title") or body.message
-        now = datetime.utcnow()
-        goal_doc = {
-            "user_id": user_id,
-            "title": title,
-            "description": entities.get("description"),
-            "status": "active",
-            "clarity_score": entities.get("clarity_score", 70),
-            "priority": entities.get("priority") or 3,
-            "deadline": None,
-            "task_ids": [],
-            "tags": entities.get("tags", []),
-            "created_at": now,
-            "updated_at": now
-        }
-        result = await db.goals.insert_one(goal_doc)
-        goal_doc["_id"] = result.inserted_id
-        
-        await log_event(db, user_id, "goal_created", "goal", str(result.inserted_id),
-                        {"goal_title": title})
-        action_taken = "goal_created"
-        data = fmt_id(goal_doc)
-        reply = f"🎯 Goal created: **{title}**"
+        # ── NEW FLOW: full goal → GoalParser → TaskGenerator → PlanPreview ──
+        goal_input = entities.get("title") or body.message
+
+        try:
+            preview = await create_plan_preview(
+                db=db,
+                user_id=user_id,
+                raw_input=goal_input,
+            )
+            action_taken = "plan_preview_ready"
+            data = {
+                "plan_id": preview.plan_id,
+                "goal_id": preview.goal_id,
+                "goal_title": preview.goal_title,
+                "proposed_tasks": [t.model_dump() for t in preview.proposed_tasks],
+                "total_estimated_minutes": preview.total_estimated_minutes,
+                "total_difficulty_score": preview.total_difficulty_score,
+                "summary": preview.summary,
+            }
+            task_count = len(preview.proposed_tasks)
+            reply = (
+                f"🎯 Goal created: **{preview.goal_title}**\n\n"
+                f"I've proposed **{task_count} task{'s' if task_count != 1 else ''}** to achieve it:\n\n"
+                f"{preview.summary}\n\n"
+                f"**Approve** to add all tasks · **Edit** to adjust · **Reject** to start fresh."
+            )
+        except Exception as e:
+            reply = f"Goal noted, but plan generation hit an error: {str(e)}. Try again in a moment."
 
     elif intent == "update_energy":
         energy = entities.get("energy_level", 5)

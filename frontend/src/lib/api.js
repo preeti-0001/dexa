@@ -34,6 +34,12 @@ export const authAPI = {
 // ── Chat ──
 export const chatAPI = {
   send: (message) => api.post('/chat', { message }),
+  sendVoice: (blob) => {
+    const form = new FormData()
+    form.append('file', blob, 'voice.wav')
+    return api.post('/chat/voice', form, { headers: { 'Content-Type': 'multipart/form-data' } })
+  },
+  tts: (message) => api.post('/chat/tts', { message }, { responseType: 'blob' }),
 }
 
 // ── Tasks ──

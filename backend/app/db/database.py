@@ -19,6 +19,9 @@ async def connect_db():
     await db.schedules.create_index([("user_id", 1), ("date", 1)], unique=True)
     await db.activity_logs.create_index([("user_id", 1), ("timestamp", -1)])
     await db.activity_logs.create_index([("user_id", 1), ("event_type", 1), ("timestamp", -1)])
+    await db.plan_proposals.create_index([("user_id", 1), ("status", 1)])
+    await db.plan_proposals.create_index([("user_id", 1), ("created_at", -1)])
+    await db.plan_proposals.create_index("expires_at", expireAfterSeconds=0)  # TTL: auto-delete expired proposals
     print("✅ Connected to MongoDB and indexes created")
 
 

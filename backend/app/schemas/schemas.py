@@ -54,6 +54,17 @@ class EventType(str, Enum):
     schedule_generated = "schedule_generated"
     mode_switched = "mode_switched"
     chat_message = "chat_message"
+    plan_proposed = "plan_proposed"
+    plan_approved = "plan_approved"
+    plan_edited = "plan_edited"
+    plan_rejected = "plan_rejected"
+
+
+class PlanStatus(str, Enum):
+    pending_confirmation = "pending_confirmation"
+    approved = "approved"
+    edited = "edited"
+    rejected = "rejected"
 
 
 # ── User ───────────────────────────────────────────────────────────────────
@@ -118,7 +129,8 @@ class TaskCreate(BaseModel):
     deadline: Optional[datetime] = None
     estimated_minutes: Optional[int] = None
     tags: List[str] = []
-
+    plan_proposal_id: Optional[str] = None   # set by confirm_plan, traces task back to its plan
+     
 
 class TaskUpdate(BaseModel):
     status: Optional[TaskStatus] = None
@@ -147,7 +159,63 @@ class TaskOut(BaseModel):
     updated_at: datetime
 
 
-# ── Schedule ───────────────────────────────────────────────────────────────
+# ── Plan Preview / Confirmation ────────────────────────────────────────────
+
+class ProposedTask(BaseModel):
+    """A single task proposed by the TaskGenerator — not yet saved as pending."""
+    title: str
+    description: Optional[str] = None
+    task_type: TaskType
+    difficulty: int = Field(ge=1, le=10)
+    estimated_minutes: Optional[int] = None
+    priority: int = Field(default=3, ge=1, le=5)
+    tags: List[str] = []
+    subtasks: List[str] = []          # plain strings at proposal stage
+    reasoning: Optional[str] = None   # why this task was proposed
+
+
+class PlanPreview(BaseModel):
+    """The full plan returned to the user for confirmation."""
+    plan_id: str                       # stored in plan_proposals collection
+    goal_id: str
+    goal_title: str
+    goal_description: Optional[str]
+    proposed_tasks: List[ProposedTask]
+    total_estimated_minutes: int
+    total_difficulty_score: int
+    summary: str                       # human-readable overview from LLM
+    created_at: datetime
+
+
+class TaskEdit(BaseModel):
+    """A user edit on a single proposed task during confirmation."""
+    title: Optional[str] = None
+    description: Optional[str] = None
+    task_type: Optional[TaskType] = None
+    difficulty: Optional[int] = Field(default=None, ge=1, le=10)
+    estimated_minutes: Optional[int] = None
+    priority: Optional[int] = Field(default=None, ge=1, le=5)
+    tags: Optional[List[str]] = None
+    subtasks: Optional[List[str]] = None
+
+
+class PlanConfirmation(BaseModel):
+    """Sent by the user to approve / edit / reject the plan."""
+    action: str = Field(..., pattern="^(approve|edit|reject)$")
+    # For 'edit': a list of (task_index, edits) pairs. Index matches proposed_tasks order.
+    edits: Optional[List[dict]] = None   # [{"index": 0, "changes": TaskEdit}]
+    # For 'reject': optional reason
+    rejection_reason: Optional[str] = None
+
+
+class PlanConfirmationOut(BaseModel):
+    """Response after the user confirms a plan."""
+    action: str
+    goal_id: str
+    created_task_ids: List[str] = []
+    message: str
+
+
 
 class TimeBlock(BaseModel):
     start_time: str
