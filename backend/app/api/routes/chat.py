@@ -1,8 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 from fastapi.responses import StreamingResponse
 from datetime import datetime
-from bson import ObjectId
-import tempfile, os, io
 from app.schemas.schemas import ChatMessage, ChatResponse
 from app.core.security import get_current_user
 from app.db.database import get_database
@@ -13,7 +11,6 @@ from app.services.plan_service import create_plan_preview
 from app.core.config import settings
 
 router = APIRouter(prefix="/chat", tags=["chat"])
-
 
 @router.post("/tts")
 async def chat_tts(
